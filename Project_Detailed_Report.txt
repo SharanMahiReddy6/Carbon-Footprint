@@ -1,0 +1,494 @@
+================================================================================
+CARBON FOOTPRINT AND ESG REPORTING TRACKER - DETAILED PROJECT REPORT
+================================================================================
+
+1. WHAT THIS PROJECT IS ABOUT
+--------------------------------------------------------------------------------
+The Carbon Footprint and ESG Reporting Tracker is a layered, database-backed
+Python 3.13 console application built to solve corporate sustainability and
+Environmental, Social, and Governance (ESG) disclosure challenges.
+
+Instead of keeping fragmented spreadsheets with inconsistent units and outdated
+emission factors, the system provides a structured platform where an organization
+can:
+  1. Maintain company facilities (offices, manufacturing plants, data centers,
+     warehouses, laboratories) and standardized activity categories across
+     GHG Scope 1, Scope 2, and Scope 3.
+  2. Maintain annual CO2e emission factors per activity type and year.
+  3. Log activity consumption data (e.g., kWh of electricity, liters of diesel,
+     therms of natural gas, km of air travel) and automatically calculate CO2e
+     emissions using exact decimal arithmetic (decimal.Decimal) and the
+     emission factor matching the activity's year.
+  4. Enforce a three-stage verification lifecycle (Draft -> Submitted -> Verified)
+     with separation of duties so the person who entered a record cannot verify
+     it.
+  5. Set facility-level emissions reduction targets (validating that baseline
+     year is strictly earlier than target year), manage decarbonisation
+     initiatives linked to multiple facilities in an atomic SQL transaction,
+     and estimate projected initiative savings.
+  6. Generate management & compliance reports (R1, R2, R3) strictly from
+     verified entries via a SQL Server reporting view.
+  7. Record an immutable audit trail of every successful business operation in
+     MongoDB (collection: activity_log), supporting lookup by record ID,
+     date-range queries, and aggregation counts per operation type.
+
+Actors Supported:
+  - Data Entry Clerk     : Logs facility activity data and submits Drafts.
+  - Sustainability Analyst: Manages facilities, activity types, emission factors,
+                            reduction targets, initiatives, and ESG reports.
+  - Verifier             : Reviews Submitted records and verifies them (cannot
+                            verify records they entered themselves).
+
+Technology Stack:
+  - Language             : Python 3.13
+  - Relational Database  : Microsoft SQL Server (SQLEXPRESS) via pyodbc
+                           (ODBC Driver 18 for SQL Server, T-SQL dialect)
+  - Document Database    : MongoDB (localhost:27017) via pymongo
+  - Unit Testing         : unittest and pytest (18 automated test cases)
+  - Architecture Pattern : Layered DAO architecture modeled on Car_Connect
+
+
+2. KEY FEATURES & BUSINESS RULES IMPLEMENTED
+--------------------------------------------------------------------------------
+Functional Requirements (FR1 - FR5):
+  - FR1: Maintain Facilities & Activity Types (Create, Read, Update, Delete).
+  - FR2: Maintain Emission Factors by year (Create, Read, Lookup by type+year,
+         Update).
+  - FR3: Log Activity Data in Draft status and automatically compute:
+         CO2eAmount = Quantity * FactorValue.
+         Submit Draft records to Submitted status.
+  - FR4: Set Reduction Targets, create Initiatives linked to multiple Facilities
+         inside a single SQL transaction (commit on success, rollback on error),
+         assign additional facilities, and estimate total initiative savings.
+  - FR5: Verify Submitted activity records before they appear in reports.
+
+Mandatory Business Rules (BR1 - BR4):
+  - BR1: Calculation uses the emission factor for the exact year of the
+         activity. Missing factor for that year raises
+         InvalidEmissionFactorException.
+  - BR2: Only Verified entries appear in reports (enforced by SQL view
+         dbo.vw_VerifiedEmissionsSummary and UnverifiedRecordException).
+  - BR3: A reduction target requires BaselineYear < TargetYear. Violations
+         raise InvalidTargetYearException.
+  - BR4: The person who entered a record cannot verify it (case-insensitive
+         check), and only Submitted records can be verified. Violations raise
+         SelfVerificationException.
+
+Core Logic & Reports:
+  - Lifecycle            : Draft -> Submitted -> Verified
+  - Reports (Verified)   :
+      R1 - Emissions per facility per quarter
+      R2 - Progress against each reduction target
+      R3 - Five biggest verified emission sources (TOP 5)
+  - Optional Extra (4.8) : Estimate annual & multi-year savings and cost per
+                           kg CO2e saved for any initiative.
+  - MongoDB Activity Log : Logs every successful SQL operation with
+                           operation_name, related_record_id, performed_by,
+                           timestamp, and details; supports recent logs, search
+                           by record ID, search by date range, and $group
+                           operation counts.
+
+
+3. FOLDER STRUCTURE & FILE INVENTORY (WHICH FOLDER CONTAINS WHICH FILES)
+--------------------------------------------------------------------------------
+Root Folder: D:\Final Capstone\
+  - __init__.py
+      Marks the workspace root as a Python package.
+  - db.properties
+      External configuration file storing SQL Server settings ([sqlserver]:
+      driver, server=.\SQLEXPRESS, database=CarbonFootprintDB,
+      trusted_connection, encrypt, trust_server_certificate) and MongoDB
+      settings ([mongodb]: uri=mongodb://localhost:27017/,
+      database=carbon_tracker_db, collection=activity_log).
+  - pytest.ini
+      Configures pytest to discover Test*.py files inside tests/.
+  - README.md
+      Project overview, Mermaid ER diagram, setup steps, demo walkthrough, and
+      assumptions.
+  - Project_Detailed_Report.txt
+      This detailed project reference and run guide.
+
+Folder: sql\ (T-SQL database schema, seed data, views, and reports)
+  - sql\01_create_tables.sql
+      Creates database CarbonFootprintDB and 7 normalised 3NF tables with PK,
+      FK, UNIQUE, NOT NULL, and CHECK constraints:
+        1. dbo.Facility
+        2. dbo.ActivityType
+        3. dbo.EmissionFactor
+        4. dbo.ActivityRecord
+        5. dbo.ReductionTarget
+        6. dbo.Initiative
+        7. dbo.InitiativeFacility (many-to-many junction table)
+  - sql\02_sample_data.sql
+      Seeds 5 Facilities, 5 ActivityTypes, 12 EmissionFactors (2024-2026),
+      16 ActivityRecords (14 Verified, 1 Submitted [ID 15], 1 Draft [ID 16]),
+      5 ReductionTargets, 5 Initiatives, and 7 InitiativeFacility links.
+  - sql\03_views_and_reports.sql
+      Creates reporting view dbo.vw_VerifiedEmissionsSummary (Status='Verified')
+      and provides T-SQL queries for R1, R2, and R3.
+
+Folder: entity\ (Domain model classes - encapsulated attributes, no business logic)
+  All entity classes use _prefixed private attributes, __init__ with defaults,
+  @property getters/setters, __str__, and decimal.Decimal for numeric/money fields.
+  - entity\__init__.py
+  - entity\Facility.py           (Facility entity)
+  - entity\ActivityType.py       (ActivityType entity)
+  - entity\EmissionFactor.py     (EmissionFactor entity)
+  - entity\ActivityRecord.py     (ActivityRecord entity)
+  - entity\ReductionTarget.py    (ReductionTarget entity)
+  - entity\Initiative.py         (Initiative entity)
+  - entity\InitiativeFacility.py (InitiativeFacility junction entity)
+
+Folder: exception\ (User-defined exception hierarchy)
+  - exception\__init__.py
+  - exception\CarbonTrackerException.py          (Base exception for project)
+  - exception\DatabaseConnectionException.py     (SQL Server / MongoDB errors)
+  - exception\RecordNotFoundException.py         (Base class for missing records)
+  - exception\FacilityNotFoundException.py       (Missing Facility ID)
+  - exception\ActivityTypeNotFoundException.py   (Missing ActivityType ID)
+  - exception\EmissionFactorNotFoundException.py (Missing EmissionFactor ID)
+  - exception\ActivityRecordNotFoundException.py (Missing ActivityRecord ID)
+  - exception\ReductionTargetNotFoundException.py(Missing ReductionTarget ID)
+  - exception\InitiativeNotFoundException.py     (Missing Initiative ID)
+  - exception\InvalidEmissionFactorException.py  (BR1 rule violation)
+  - exception\UnverifiedRecordException.py       (BR2 rule violation)
+  - exception\InvalidTargetYearException.py      (BR3 rule violation)
+  - exception\SelfVerificationException.py       (BR4 & lifecycle violations)
+  - exception\ValidationException.py             (Invalid/empty/negative input)
+
+Folder: util\ (Configuration reader & database connection helpers)
+  - util\__init__.py
+  - util\PropertyUtil.py
+      Reads db.properties via configparser and builds the SQL Server ODBC
+      connection string (get_property_string) and MongoDB tuple
+      (get_mongo_properties).
+  - util\DBConnUtil.py
+      Manages a static SQL Server pyodbc connection (get_connection,
+      close_connection).
+  - util\MongoConnUtil.py
+      Manages the MongoDB client, database, and activity_log collection
+      (get_database, get_collection, close_connection).
+
+Folder: dao\ (Service interfaces using abc.ABC and database implementations)
+  - dao\__init__.py
+  - dao\BaseServiceImpl.py
+      Shared base class providing cursor context manager (always closes cursor),
+      input validation helpers (_require_non_empty, _require_positive_int,
+      _require_decimal, _parse_date), and MongoDB audit hook (_record_audit).
+  - dao\IFacilityService.py & dao\FacilityServiceImpl.py
+      FR1 Facility CRUD operations.
+  - dao\IActivityTypeService.py & dao\ActivityTypeServiceImpl.py
+      FR1 ActivityType CRUD operations and Scope validation.
+  - dao\IEmissionFactorService.py & dao\EmissionFactorServiceImpl.py
+      FR2 EmissionFactor CRUD and year-based lookup (BR1).
+  - dao\IActivityRecordService.py & dao\ActivityRecordServiceImpl.py
+      FR3 logging + CO2e calculation (BR1), Draft->Submitted->Verified lifecycle,
+      FR5 verification (BR4), BR2 report gate, and SQL Reports R1, R2, R3.
+  - dao\IReductionTargetService.py & dao\ReductionTargetServiceImpl.py
+      FR4 ReductionTarget CRUD and BR3 year validation + TargetCO2e calculation.
+  - dao\IInitiativeService.py & dao\InitiativeServiceImpl.py
+      FR4 Initiative creation with multi-facility atomic SQL transaction
+      (commit/rollback), facility assignment, and Section 4.8 saving estimator.
+  - dao\IActivityLogService.py & dao\ActivityLogServiceImpl.py
+      Section 3.5 MongoDB DAO (insert_one, find by record ID, find by date
+      range, and aggregate counts by operation_name).
+
+Folder: main\ (Console application entry point)
+  - main\__init__.py
+  - main\MainModule.py
+      Contains class MainModule with main() method. Implements the crash-proof,
+      loop-driven console menu covering actor switching, FR1-FR5, R1-R3,
+      initiative saving estimation, and MongoDB activity logs.
+
+Folder: tests\ (Automated unit test suite)
+  - tests\__init__.py
+  - tests\TestCarbonTracker.py
+      18 unit tests covering TC01-TC08, Demo Scenarios A1 & A2, multi-table
+      transaction commit & rollback, MongoDB logging & aggregation, cursor
+      closing, entity encapsulation, and PropertyUtil.
+
+
+4. HOW TO SETUP & START THE PROJECT
+--------------------------------------------------------------------------------
+Step 1 - Ensure Services Are Running:
+  - Microsoft SQL Server (SQLEXPRESS) is running and scripts in sql\ have
+    been executed in order:
+      1) sql\01_create_tables.sql
+      2) sql\02_sample_data.sql
+      3) sql\03_views_and_reports.sql
+  - MongoDB Server is running on mongodb://localhost:27017/.
+
+Step 2 - Verify Configuration:
+  - Open db.properties and confirm [sqlserver] and [mongodb] settings match
+    your local SQL Server instance and MongoDB URI.
+
+Step 3 - Run Automated Unit Tests:
+  From D:\Final Capstone:
+    pytest -v
+  OR:
+    python -m unittest discover -s tests -p "Test*.py" -v
+  Expected: 18 tests pass in < 1 second.
+
+Step 4 - Launch the Console Application:
+  From D:\Final Capstone:
+    python main/MainModule.py
+  OR:
+    python -m main.MainModule
+
+
+5. HOW TO RUN EACH FUNCTION IN THE PROJECT (MENU-BY-MENU GUIDE)
+--------------------------------------------------------------------------------
+Below is every function exposed by MainModule.py, how to reach it, what inputs
+to enter, and what the corresponding DAO method does.
+
+--------------------------------------------------------------------------------
+MAIN MENU (Options 1 to 8)
+--------------------------------------------------------------------------------
+  1. Switch User / Actor Role
+  2. Facility & Activity Type Management (FR1)
+  3. Emission Factor Management (FR2)
+  4. Activity Data & Verification Workflow (FR3, FR5)
+  5. Reduction Targets & Initiatives (FR4, Optional 4.8)
+  6. Reports R1 - R3 (Verified Records Only)
+  7. MongoDB Activity Log & Operation Counts
+  8. Exit
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 1: Switch User / Actor Role (Main Menu -> 1)
+--------------------------------------------------------------------------------
+Purpose: Sets active username (performed_by / entered_by / verifier) & role.
+Steps:
+  - Choose Main Menu -> 1
+  - Select role:
+      1 = Data Entry Clerk
+      2 = Sustainability Analyst
+      3 = Verifier
+  - Enter username (example: verifier_rohit)
+Result: Updates self.current_user and self.current_role for subsequent actions.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 2: Facility & Activity Type Management (Main Menu -> 2)
+--------------------------------------------------------------------------------
+Submenu Options:
+  [2 -> 1] Add Facility
+    DAO: FacilityServiceImpl.add_facility(facility, performed_by)
+    Inputs: Facility Name, Location, Facility Type (e.g., "Kochi Office",
+            "Kochi, India", "Office")
+    Result: Inserts into dbo.Facility, returns new FacilityID, logs
+            CREATE_FACILITY to MongoDB.
+
+  [2 -> 2] View All Facilities
+    DAO: FacilityServiceImpl.get_all_facilities()
+    Inputs: None
+    Result: Prints all facilities ordered by FacilityID.
+
+  [2 -> 3] Update Facility
+    DAO: FacilityServiceImpl.update_facility(facility, performed_by)
+    Inputs: Facility ID to update, New Name, New Location, New Type
+    Result: Updates dbo.Facility, logs UPDATE_FACILITY to MongoDB. Raises
+            FacilityNotFoundException if ID does not exist.
+
+  [2 -> 4] Delete Facility
+    DAO: FacilityServiceImpl.delete_facility(facility_id, performed_by)
+    Inputs: Facility ID to delete
+    Result: Deletes from dbo.Facility (if not referenced by FK) and logs
+            DELETE_FACILITY to MongoDB.
+
+  [2 -> 5] Add Activity Type
+    DAO: ActivityTypeServiceImpl.add_activity_type(activity_type, performed_by)
+    Inputs: Name, Unit (e.g., "kWh"), Scope ("Scope 1", "Scope 2", or
+            "Scope 3"), optional Description
+    Result: Validates scope, inserts into dbo.ActivityType, logs
+            CREATE_ACTIVITY_TYPE to MongoDB.
+
+  [2 -> 6] View All Activity Types
+    DAO: ActivityTypeServiceImpl.get_all_activity_types()
+    Inputs: None
+    Result: Prints all activity categories with unit and scope.
+
+  [2 -> 7] Update Activity Type
+    DAO: ActivityTypeServiceImpl.update_activity_type(activity_type, performed_by)
+    Inputs: ActivityType ID, New Name, New Unit, New Scope, New Description
+    Result: Updates dbo.ActivityType and logs UPDATE_ACTIVITY_TYPE.
+
+  [2 -> 8] Delete Activity Type
+    DAO: ActivityTypeServiceImpl.delete_activity_type(id, performed_by)
+    Inputs: ActivityType ID to delete
+    Result: Deletes from dbo.ActivityType and logs DELETE_ACTIVITY_TYPE.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 3: Emission Factor Management (Main Menu -> 3)
+--------------------------------------------------------------------------------
+Submenu Options:
+  [3 -> 1] Add Emission Factor
+    DAO: EmissionFactorServiceImpl.add_emission_factor(factor, performed_by)
+    Inputs: ActivityType ID (e.g., 1), Applicable Year (e.g., 2027),
+            Factor Value (e.g., 0.6200), Source (e.g., "CEA Grid 2027")
+    Result: Validates positive decimal factor & year (1990-2100), inserts into
+            dbo.EmissionFactor, logs CREATE_EMISSION_FACTOR.
+
+  [3 -> 2] View All Emission Factors
+    DAO: EmissionFactorServiceImpl.get_all_emission_factors()
+    Inputs: None
+    Result: Lists all annual factors sorted by ActivityTypeID and year.
+
+  [3 -> 3] Lookup Emission Factor by Activity Type & Year
+    DAO: EmissionFactorServiceImpl.get_emission_factor_by_type_and_year(atid, yr)
+    Inputs: ActivityType ID (e.g., 1), Year (e.g., 2025)
+    Result: Prints matching factor or raises InvalidEmissionFactorException
+            if no factor exists for that year (BR1).
+
+  [3 -> 4] Update Emission Factor
+    DAO: EmissionFactorServiceImpl.update_emission_factor(factor, performed_by)
+    Inputs: Factor ID, New Factor Value, New Source
+    Result: Updates dbo.EmissionFactor and logs UPDATE_EMISSION_FACTOR.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 4: Activity Data & Verification Workflow (Main Menu -> 4)
+--------------------------------------------------------------------------------
+Submenu Options:
+  [4 -> 1] Log Activity Data (Draft + Auto CO2e Calculation)
+    DAO: ActivityRecordServiceImpl.log_activity_data(record)
+    Inputs: Facility ID (e.g., 1), ActivityType ID (e.g., 1),
+            Activity Date (YYYY-MM-DD, e.g., 2025-06-15),
+            Quantity (e.g., 1000), optional Notes
+    Result: Derives ActivityYear from ActivityDate, fetches exact year's factor
+            (BR1), computes CO2eAmount = Quantity * FactorValue (Decimal), saves
+            record in dbo.ActivityRecord with Status = 'Draft', EnteredBy =
+            active user, and logs CREATE_ACTIVITY_RECORD to MongoDB.
+    Demo A1 Check: Log 1000 kWh on 2024-06-15 (716.0000 kg CO2e) and 1000 kWh
+                   on 2025-06-15 (682.0000 kg CO2e).
+
+  [4 -> 2] Submit Draft Activity Record (Draft -> Submitted)
+    DAO: ActivityRecordServiceImpl.submit_activity_record(record_id, user)
+    Inputs: Record ID (e.g., sample Draft Record ID 16 or newly logged ID)
+    Result: Moves Status from 'Draft' to 'Submitted' and logs
+            SUBMIT_ACTIVITY_RECORD. Rejects if record is not in 'Draft' status.
+
+  [4 -> 3] Verify Submitted Activity Record (Submitted -> Verified)
+    DAO: ActivityRecordServiceImpl.verify_activity_record(record_id, verifier)
+    Inputs: Record ID (e.g., sample Submitted Record ID 15)
+    Result:
+      - If active user == EnteredBy -> rejects with SelfVerificationException
+        (BR4).
+      - If Status != 'Submitted' -> rejects with SelfVerificationException.
+      - If valid -> updates Status='Verified', VerifiedBy=active user,
+        VerifiedAt=UTC now, and logs VERIFY_ACTIVITY_RECORD to MongoDB.
+    Demo A2 Check: Switch user (Menu 1) to verifier_rohit and verify ID 15;
+                   then re-run Report R1 (Menu 6 -> 1) to see ID 15 appear.
+
+  [4 -> 4] View All Activity Records
+    DAO: ActivityRecordServiceImpl.get_all_activity_records()
+    Inputs: None
+    Result: Prints all activity records regardless of status.
+
+  [4 -> 5] View Activity Records by Status
+    DAO: ActivityRecordServiceImpl.get_all_activity_records(status_filter)
+    Inputs: Status ("Draft", "Submitted", or "Verified")
+    Result: Prints filtered activity records.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 5: Reduction Targets & Initiatives (Main Menu -> 5)
+--------------------------------------------------------------------------------
+Submenu Options:
+  [5 -> 1] Create Reduction Target
+    DAO: ReductionTargetServiceImpl.add_reduction_target(target, performed_by)
+    Inputs: Facility ID, Target Name, Baseline Year, Target Year,
+            Baseline CO2e, Target Reduction % (1-100)
+    Result: Enforces BR3 (BaselineYear < TargetYear; else raises
+            InvalidTargetYearException), computes TargetCO2e automatically,
+            saves to dbo.ReductionTarget, logs CREATE_REDUCTION_TARGET.
+
+  [5 -> 2] View All Reduction Targets
+    DAO: ReductionTargetServiceImpl.get_all_reduction_targets()
+    Inputs: None
+    Result: Prints all reduction targets.
+
+  [5 -> 3] Create Initiative with Facilities (Multi-Table Transaction)
+    DAO: InitiativeServiceImpl.create_initiative_with_facilities(
+             initiative, facility_allocations, performed_by)
+    Inputs: Linked Target ID (or blank), Initiative Name, Description,
+            Start Date (YYYY-MM-DD), End Date (or blank), Estimated Annual
+            Saving CO2e, Budget, Number of Facilities, and for each facility:
+            Facility ID + Allocated Annual Saving CO2e.
+    Result: Inserts into dbo.Initiative AND inserts all facility links into
+            dbo.InitiativeFacility within a single SQL transaction. Calls
+            commit() on success or rollback() if any Facility ID is invalid or
+            duplicated. Logs CREATE_INITIATIVE to MongoDB.
+
+  [5 -> 4] Assign Additional Facility to Initiative
+    DAO: InitiativeServiceImpl.assign_facility_to_initiative(...)
+    Inputs: Initiative ID, Facility ID, Allocated Annual Saving CO2e
+    Result: Inserts row into dbo.InitiativeFacility and logs
+            ASSIGN_INITIATIVE_FACILITY to MongoDB.
+
+  [5 -> 5] View All Initiatives & Linked Facilities
+    DAO: InitiativeServiceImpl.get_all_initiatives() +
+         get_facilities_for_initiative(initiative_id)
+    Inputs: None
+    Result: Displays each initiative along with every assigned facility.
+
+  [5 -> 6] Estimate Initiative Savings (Section 4.8 Optional Extra)
+    DAO: InitiativeServiceImpl.estimate_initiative_saving(initiative_id)
+    Inputs: Initiative ID (e.g., 1)
+    Result: Calculates facility_count, annual_allocated_saving_co2e,
+            duration_years, projected_total_saving_co2e, budget, and
+            cost_per_kg_co2e_saved using Decimal arithmetic.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 6: Reports R1 - R3 (Main Menu -> 6)
+--------------------------------------------------------------------------------
+All reports query dbo.vw_VerifiedEmissionsSummary (Status = 'Verified' only, BR2):
+  [6 -> 1] R1: Emissions per Facility per Quarter
+    DAO: ActivityRecordServiceImpl.get_emissions_per_facility_per_quarter()
+    Result: Shows FacilityName, Year, Quarter, VerifiedRecordCount, TotalCO2e.
+
+  [6 -> 2] R2: Progress Against Each Target
+    DAO: ActivityRecordServiceImpl.get_progress_against_targets()
+    Result: Compares BaselineCO2e & TargetCO2e against verified TargetYear
+            emissions per facility and shows ProgressPct.
+
+  [6 -> 3] R3: Five Biggest Emission Sources
+    DAO: ActivityRecordServiceImpl.get_top_five_emission_sources()
+    Result: Returns TOP 5 (FacilityName, ActivityTypeName, Scope) ordered by
+            TotalCO2e descending.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 7: MongoDB Activity Log & Operation Counts (Main Menu -> 7)
+--------------------------------------------------------------------------------
+Submenu Options:
+  [7 -> 1] View Recent Activity Logs
+    DAO: ActivityLogServiceImpl.get_all_logs(limit=25)
+    Result: Shows the 25 most recent documents from carbon_tracker_db.activity_log
+            sorted newest-first.
+
+  [7 -> 2] Find Logs by Related Record ID
+    DAO: ActivityLogServiceImpl.find_logs_by_record_id(related_record_id)
+    Inputs: Related Record ID (e.g., 15)
+    Result: Shows all MongoDB audit documents linked to that record ID.
+
+  [7 -> 3] Find Logs by Date Range
+    DAO: ActivityLogServiceImpl.find_logs_by_date_range(start_date, end_date)
+    Inputs: Start Date (YYYY-MM-DD), End Date (YYYY-MM-DD)
+    Result: Shows all audit documents whose UTC timestamp falls within the
+            inclusive date range.
+
+  [7 -> 4] View Operation Counts (MongoDB Aggregation)
+    DAO: ActivityLogServiceImpl.count_operations_by_type()
+    Result: Executes MongoDB aggregation pipeline ($group by $operation_name,
+            $sum: 1) and prints total counts per operation type.
+
+--------------------------------------------------------------------------------
+FUNCTION GROUP 8: Exit (Main Menu -> 8)
+--------------------------------------------------------------------------------
+  - Closes SQL Server (DBConnUtil.close_connection()) and MongoDB
+    (MongoConnUtil.close_connection()) cleanly and exits the application.
+
+
+6. VERIFICATION SUMMARY
+--------------------------------------------------------------------------------
+- Live Database Connectivity: Verified against SQL Server (.\SQLEXPRESS,
+  CarbonFootprintDB) and MongoDB (mongodb://localhost:27017/, carbon_tracker_db).
+- Automated Unit Tests: 18/18 tests passing via pytest -v and unittest
+  discover in tests\TestCarbonTracker.py.
+================================================================================
